@@ -9,6 +9,7 @@ add_library(memory_allocator_lib
     src/AllocatorUtils.cpp
     src/FreeListAllocator.cpp
     src/MemoryPool.cpp
+    src/SmallObjectAllocator.cpp
     src/SlabAllocator.cpp
 )
 

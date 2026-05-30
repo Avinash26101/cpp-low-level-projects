@@ -176,18 +176,24 @@ void TCPServer::handleClient(SocketHandle client) {
 
         pending.append(buffer.data(), static_cast<std::size_t>(received));
         std::size_t newline = std::string::npos;
+        std::string responses;
         while ((newline = pending.find('\n')) != std::string::npos) {
             const std::string line = trimCarriageReturn(pending.substr(0, newline));
             pending.erase(0, newline + 1);
-            const std::string response = processCommand(line) + "\n";
-            if (!sendAll(client, response)) {
-                closeSocket(client);
-                return;
-            }
+            responses += processCommand(line);
+            responses += '\n';
             if (line == "QUIT") {
+                if (!responses.empty()) {
+                    sendAll(client, responses);
+                }
                 closeSocket(client);
                 return;
             }
+        }
+
+        if (!responses.empty() && !sendAll(client, responses)) {
+            closeSocket(client);
+            return;
         }
     }
 

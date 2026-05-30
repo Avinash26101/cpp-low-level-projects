@@ -41,6 +41,17 @@ void MemoryPool::deallocate(void* pointer) {
     --usedBlocks_;
 }
 
+void MemoryPool::deallocateUnchecked(void* pointer) {
+    if (pointer == nullptr) {
+        return;
+    }
+
+    auto* node = static_cast<FreeNode*>(pointer);
+    node->next = freeList_;
+    freeList_ = node;
+    --usedBlocks_;
+}
+
 bool MemoryPool::owns(const void* pointer) const {
     const auto* bytePointer = static_cast<const std::uint8_t*>(pointer);
     for (const Page& page : pages_) {

@@ -2,12 +2,23 @@
 
 #include "Persistence.h"
 
+#include <mutex>
 #include <stdexcept>
 
-KVStore::KVStore(std::size_t capacity, Persistence* persistence)
-    : capacity_(capacity), persistence_(persistence) {
+KVStore::KVStore(std::size_t capacity, Persistence* persistence, std::size_t shardCount)
+    : capacity_(capacity),
+      perShardCapacity_((capacity + shardCount - 1) / shardCount),
+      persistence_(persistence) {
     if (capacity_ == 0) {
         throw std::invalid_argument("KVStore capacity must be greater than zero");
+    }
+    if (shardCount == 0) {
+        throw std::invalid_argument("KVStore shard count must be greater than zero");
+    }
+
+    shards_.reserve(shardCount);
+    for (std::size_t i = 0; i < shardCount; ++i) {
+        shards_.push_back(std::make_unique<Shard>());
     }
 }
 
@@ -17,15 +28,16 @@ bool KVStore::put(const std::string& key, const std::string& value, bool persist
     }
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = data_.find(key);
-        if (it != data_.end()) {
+        Shard& shard = shardFor(key);
+        std::unique_lock<std::shared_mutex> lock(shard.mutex);
+        auto it = shard.data.find(key);
+        if (it != shard.data.end()) {
             it->second.value = value;
-            touch(it);
+            touch(shard, it);
         } else {
-            lru_.push_front(key);
-            data_[key] = Entry{value, lru_.begin()};
-            evictIfNeeded();
+            shard.lru.push_front(key);
+            shard.data[key] = Entry{value, shard.lru.begin()};
+            evictIfNeeded(shard);
         }
     }
 
@@ -36,13 +48,13 @@ bool KVStore::put(const std::string& key, const std::string& value, bool persist
 }
 
 bool KVStore::get(const std::string& key, std::string& value) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = data_.find(key);
-    if (it == data_.end()) {
+    Shard& shard = shardFor(key);
+    std::shared_lock<std::shared_mutex> lock(shard.mutex);
+    auto it = shard.data.find(key);
+    if (it == shard.data.end()) {
         return false;
     }
 
-    touch(it);
     value = it->second.value;
     return true;
 }
@@ -50,14 +62,15 @@ bool KVStore::get(const std::string& key, std::string& value) {
 bool KVStore::erase(const std::string& key, bool persist) {
     bool erased = false;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = data_.find(key);
-        if (it == data_.end()) {
+        Shard& shard = shardFor(key);
+        std::unique_lock<std::shared_mutex> lock(shard.mutex);
+        auto it = shard.data.find(key);
+        if (it == shard.data.end()) {
             return false;
         }
 
-        lru_.erase(it->second.lruIt);
-        data_.erase(it);
+        shard.lru.erase(it->second.lruIt);
+        shard.data.erase(it);
         erased = true;
     }
 
@@ -68,24 +81,36 @@ bool KVStore::erase(const std::string& key, bool persist) {
 }
 
 std::size_t KVStore::size() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return data_.size();
+    std::size_t total = 0;
+    for (const auto& shard : shards_) {
+        std::shared_lock<std::shared_mutex> lock(shard->mutex);
+        total += shard->data.size();
+    }
+    return total;
 }
 
 std::size_t KVStore::capacity() const {
     return capacity_;
 }
 
-void KVStore::touch(std::unordered_map<std::string, Entry>::iterator it) {
-    lru_.erase(it->second.lruIt);
-    lru_.push_front(it->first);
-    it->second.lruIt = lru_.begin();
+KVStore::Shard& KVStore::shardFor(const std::string& key) {
+    return *shards_[std::hash<std::string>{}(key) % shards_.size()];
 }
 
-void KVStore::evictIfNeeded() {
-    while (data_.size() > capacity_) {
-        const std::string key = lru_.back();
-        lru_.pop_back();
-        data_.erase(key);
+const KVStore::Shard& KVStore::shardFor(const std::string& key) const {
+    return *shards_[std::hash<std::string>{}(key) % shards_.size()];
+}
+
+void KVStore::touch(Shard& shard, std::unordered_map<std::string, Entry>::iterator it) {
+    shard.lru.erase(it->second.lruIt);
+    shard.lru.push_front(it->first);
+    it->second.lruIt = shard.lru.begin();
+}
+
+void KVStore::evictIfNeeded(Shard& shard) {
+    while (shard.data.size() > perShardCapacity_) {
+        const std::string key = shard.lru.back();
+        shard.lru.pop_back();
+        shard.data.erase(key);
     }
 }

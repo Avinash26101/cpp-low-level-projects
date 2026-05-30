@@ -15,6 +15,7 @@ public:
 
     void* allocate();
     void deallocate(void* pointer);
+    void deallocateUnchecked(void* pointer);
     bool owns(const void* pointer) const;
 
     std::size_t blockSize() const;

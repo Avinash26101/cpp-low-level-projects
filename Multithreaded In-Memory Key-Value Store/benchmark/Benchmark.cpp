@@ -1,4 +1,5 @@
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -69,25 +70,39 @@ bool sendAll(SocketHandle socket, const std::string& data) {
     return true;
 }
 
-bool readLine(SocketHandle socket, std::string& line) {
-    line.clear();
-    char ch = '\0';
-    while (true) {
+bool consumeResponses(SocketHandle socket, int expected, std::string& pending, int& good, int& bad) {
+    std::vector<char> buffer(65536);
+    int seen = 0;
+
+    while (seen < expected) {
 #ifdef _WIN32
-        int received = recv(socket, &ch, 1, 0);
+        int received = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
 #else
-        ssize_t received = recv(socket, &ch, 1, 0);
+        ssize_t received = recv(socket, buffer.data(), buffer.size(), 0);
 #endif
         if (received <= 0) {
             return false;
         }
-        if (ch == '\n') {
-            return true;
-        }
-        if (ch != '\r') {
-            line.push_back(ch);
+
+        pending.append(buffer.data(), static_cast<std::size_t>(received));
+        std::size_t newline = std::string::npos;
+        while (seen < expected && (newline = pending.find('\n')) != std::string::npos) {
+            std::string response = pending.substr(0, newline);
+            pending.erase(0, newline + 1);
+            if (!response.empty() && response.back() == '\r') {
+                response.pop_back();
+            }
+
+            if (response.rfind("OK", 0) == 0 || response.rfind("VALUE", 0) == 0 || response == "NOT_FOUND") {
+                ++good;
+            } else {
+                ++bad;
+            }
+            ++seen;
         }
     }
+
+    return true;
 }
 
 SocketHandle connectToServer(const std::string& host, std::uint16_t port) {
@@ -122,6 +137,8 @@ int main(int argc, char** argv) {
     const std::uint16_t port = argc > 2 ? static_cast<std::uint16_t>(std::stoi(argv[2])) : 6379;
     const int clients = argc > 3 ? std::stoi(argv[3]) : 8;
     const int operationsPerClient = argc > 4 ? std::stoi(argv[4]) : 10000;
+    const int pipelineDepth = argc > 5 ? std::stoi(argv[5]) : 256;
+    const int getPercent = argc > 6 ? std::stoi(argv[6]) : 50;
 
     if (!initializeSockets()) {
         std::cerr << "failed to initialize socket subsystem\n";
@@ -145,23 +162,31 @@ int main(int argc, char** argv) {
             std::mt19937 rng(static_cast<unsigned int>(id + 1));
             std::uniform_int_distribution<int> opDist(0, 99);
             std::uniform_int_distribution<int> keyDist(0, 9999);
+            std::string pendingResponses;
 
-            for (int i = 0; i < operationsPerClient; ++i) {
-                const int keyId = keyDist(rng);
-                const int op = opDist(rng);
-                std::string command;
-                if (op < 50) {
-                    command = "GET key" + std::to_string(keyId) + "\n";
-                } else {
-                    command = "PUT key" + std::to_string(keyId) + " value-" + std::to_string(id) + "-" + std::to_string(i) + "\n";
+            for (int i = 0; i < operationsPerClient;) {
+                const int batchSize = std::min(pipelineDepth, operationsPerClient - i);
+                std::string batch;
+                batch.reserve(static_cast<std::size_t>(batchSize) * 32);
+
+                for (int j = 0; j < batchSize; ++j, ++i) {
+                    const int keyId = keyDist(rng);
+                    const int op = opDist(rng);
+                    if (op < getPercent) {
+                        batch += "GET key" + std::to_string(keyId) + "\n";
+                    } else {
+                        batch += "PUT key" + std::to_string(keyId) + " value-" + std::to_string(id) + "-" + std::to_string(i) + "\n";
+                    }
                 }
 
-                std::string response;
-                if (sendAll(socket, command) && readLine(socket, response) &&
-                    (response.rfind("OK", 0) == 0 || response.rfind("VALUE", 0) == 0 || response == "NOT_FOUND")) {
-                    ++successes;
+                int good = 0;
+                int bad = 0;
+                if (sendAll(socket, batch) && consumeResponses(socket, batchSize, pendingResponses, good, bad)) {
+                    successes += good;
+                    failures += bad;
                 } else {
-                    ++failures;
+                    failures += batchSize;
+                    break;
                 }
             }
 
@@ -179,6 +204,9 @@ int main(int argc, char** argv) {
     const int total = successes.load() + failures.load();
 
     std::cout << "operations: " << total << '\n';
+    std::cout << "clients: " << clients << '\n';
+    std::cout << "pipeline_depth: " << pipelineDepth << '\n';
+    std::cout << "get_percent: " << getPercent << '\n';
     std::cout << "successes: " << successes.load() << '\n';
     std::cout << "failures: " << failures.load() << '\n';
     std::cout << "seconds: " << seconds << '\n';

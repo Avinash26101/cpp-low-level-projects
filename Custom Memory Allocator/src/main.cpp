@@ -1,5 +1,6 @@
 #include "FreeListAllocator.h"
 #include "MemoryPool.h"
+#include "SmallObjectAllocator.h"
 #include "SlabAllocator.h"
 
 #include <cstring>
@@ -53,6 +54,14 @@ int main() {
     std::cout << "class_for_80: " << slabs.classSizeFor(80) << '\n';
     slabs.deallocate(small);
     slabs.deallocate(medium);
+
+    std::cout << "\nSmall object allocator demo\n";
+    SmallObjectAllocator smallObjects;
+    void* bytes = smallObjects.allocate(48);
+    std::memset(bytes, 7, 48);
+    std::cout << "max_small_object_size: " << smallObjects.maxSmallObjectSize() << '\n';
+    std::cout << "class_for_48: " << smallObjects.classSizeFor(48) << '\n';
+    smallObjects.deallocate(bytes);
 
     return 0;
 }
