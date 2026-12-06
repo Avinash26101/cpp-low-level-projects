@@ -1,6 +1,6 @@
 # C++ Low-Level Projects
 
-A collection of C++ systems programming projects focused on low-level internals, interview preparation, and performance-oriented design.
+A collection of C++ systems programming projects focused on low-level internals and performance-oriented design.
 
 ## Projects
 
