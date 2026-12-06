@@ -1,6 +1,6 @@
 # Custom Memory Allocator
 
-A C++17 low-level systems project for interview practice. It implements allocator building blocks commonly discussed in Google-level C++ interviews:
+A C++17 low-level systems project implements allocator building blocks:
 
 - `malloc` / `free` style heap allocation
 - Free-list allocator with block splitting and coalescing
